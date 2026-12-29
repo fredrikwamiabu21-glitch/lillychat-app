@@ -36,6 +36,17 @@ export function currentClockDot(now = new Date()): string {
   return `${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')}`;
 }
 
+export function formatRelativeTimeId(tsMs?: number): string {
+  if (!tsMs) return 'Baru saja';
+  const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  if (diffSec < 60) return 'Baru saja';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} menit lalu`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} jam lalu`;
+  return `${Math.floor(diffHr / 24)} hari lalu`;
+}
+
 export function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'LC';
@@ -43,9 +54,33 @@ export function getInitials(name: string): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
+/**
+ * Normalizes a user handle to satisfy Firestore `isValidId` (`^[a-z0-9_-]{3,29}$`).
+ */
+export function sanitizeHandle(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 28);
+  if (cleaned.length >= 3) return cleaned;
+  return `${cleaned || 'lilly'}user`.slice(0, 28);
+}
+
+export function buildDmChatId(uidA: string, uidB: string): string {
+  const [first, second] = [uidA, uidB].sort();
+  return `dm_${first}_${second}`;
+}
+
+export function buildFriendRequestId(fromUid: string, toUid: string): string {
+  return `fr_${fromUid}_${toUid}`;
+}
+
 export function getChatPreview(msg?: ChatMessage): string {
   if (!msg) return 'Belum ada pesan';
-  if (msg.isPoll) return 'Polling: Jadwal tinjauan sprint';
+  if (msg.isPoll) return `Polling: ${msg.pollQuestion || 'Tanya grup'}`;
   if (msg.isPing) return 'PING!!! · S.O.S. Flash & Getar';
   if (msg.doc) return `PDF: ${msg.doc.name}`;
   if (msg.voiceNote) return `Voice note · ${msg.voiceNote.dur}`;
@@ -61,7 +96,7 @@ export function filterChats(chats: ChatThread[], filter: ChatFilter, query: stri
     if (filter === 'archived' && !c.archived) return false;
     if (filter === 'all' && c.archived) return false;
     if (!q) return true;
-    const lastText = getChatPreview(c.messages[c.messages.length - 1]).toLowerCase();
+    const lastText = (c.lastMessagePreview || getChatPreview(c.messages[c.messages.length - 1])).toLowerCase();
     return c.name.toLowerCase().includes(q) || lastText.includes(q);
   });
 }
@@ -74,7 +109,12 @@ export function filterCalls(calls: CallLogItem[], filter: CallFilter): CallLogIt
 export function filterContacts(contacts: ContactItem[], query: string): ContactItem[] {
   const q = query.trim().toLowerCase();
   return [...contacts]
-    .filter((c) => !q || c.name.toLowerCase().includes(q))
+    .filter(
+      (c) =>
+        !q ||
+        c.name.toLowerCase().includes(q) ||
+        (c.handle && c.handle.toLowerCase().includes(q))
+    )
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -103,6 +143,16 @@ export function votePoll(
   }
   updated[nextChoice] += 1;
   return { votes: updated, selected: nextChoice };
+}
+
+export function tallyPollVotes(votes: { choice: number }[]): [number, number] {
+  let c0 = 0;
+  let c1 = 0;
+  for (const v of votes) {
+    if (v.choice === 0) c0 += 1;
+    else if (v.choice === 1) c1 += 1;
+  }
+  return [c0, c1];
 }
 
 export function buildTransformCss(ed: MediaEditState): string {

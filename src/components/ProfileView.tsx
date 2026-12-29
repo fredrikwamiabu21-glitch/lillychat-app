@@ -189,7 +189,8 @@ export function ProfileView({
                 {profile.name}
               </div>
               <div className="mt-0.5 text-[12px]" style={{ color: 'var(--lc-text-secondary)' }}>
-                {profile.handle} · {profile.phone}
+                {profile.handle}
+                {profile.phone ? ` · ${profile.phone}` : profile.email ? ` · ${profile.email}` : ''}
               </div>
 
               {lillyStream.connected && act && (
@@ -381,7 +382,7 @@ export function ProfileView({
             >
               <span className="flex items-center gap-3">
                 <LogOut className="h-[18px] w-[18px]" />
-                <span>Lihat Layar Login</span>
+                <span>Keluar Akun</span>
               </span>
               <ChevronRight className="h-4 w-4" />
             </button>

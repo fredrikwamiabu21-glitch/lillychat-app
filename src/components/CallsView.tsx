@@ -2,17 +2,28 @@ import { useState } from 'react';
 import { Phone } from 'lucide-react';
 import { Avatar } from './Avatar';
 import { filterCalls } from '../utils/chatLogic';
-import type { CallFilter, CallLogItem, PresenceState } from '../types/chat';
+import type { CallFilter, CallLogItem, ContactItem, PresenceState } from '../types/chat';
 
 interface CallsViewProps {
   calls: CallLogItem[];
+  contacts: ContactItem[];
   presenceMap: Record<string, PresenceState>;
-  onStartCall: (name: string, initials: string, avatarUrl?: string) => void;
+  onStartCall: (name: string, initials: string, avatarUrl?: string, peerUid?: string) => void;
+  onToast: (msg: string) => void;
 }
 
-export function CallsView({ calls, presenceMap, onStartCall }: CallsViewProps) {
+export function CallsView({ calls, contacts, presenceMap, onStartCall, onToast }: CallsViewProps) {
   const [filter, setFilter] = useState<CallFilter>('all');
   const filtered = filterCalls(calls, filter);
+
+  const handleNewCall = () => {
+    const first = contacts[0];
+    if (!first) {
+      onToast('Tambahkan teman terlebih dahulu di tab Kontak');
+      return;
+    }
+    onStartCall(first.name, first.initials, first.avatarUrl, first.contactUid);
+  };
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden" style={{ backgroundColor: 'var(--lc-bg)' }}>
@@ -25,7 +36,7 @@ export function CallsView({ calls, presenceMap, onStartCall }: CallsViewProps) {
         </h1>
         <button
           type="button"
-          onClick={() => onStartCall('Nadia Putri', 'NP', calls[0]?.avatarUrl)}
+          onClick={handleNewCall}
           aria-label="Panggilan baru"
           className="flex h-10 w-10 items-center justify-center rounded-full cursor-pointer"
           style={{ color: 'var(--lc-text)' }}
@@ -65,12 +76,14 @@ export function CallsView({ calls, presenceMap, onStartCall }: CallsViewProps) {
 
       <div className="flex-1 overflow-y-auto chat-scroll">
         {filtered.length === 0 ? (
-          <div className="px-5 py-12 text-center text-[13px]" style={{ color: 'var(--lc-text-muted)' }}>
-            Tidak ada panggilan tak terjawab.
+          <div className="px-6 py-12 text-center text-[13px]" style={{ color: 'var(--lc-text-muted)' }}>
+            {filter === 'missed'
+              ? 'Tidak ada panggilan tak terjawab.'
+              : 'Belum ada riwayat panggilan tersimpan.'}
           </div>
         ) : (
           filtered.map((call) => {
-            const presence = presenceMap[call.name] ?? 'offline';
+            const presence = presenceMap[call.peerUid || call.name] ?? 'offline';
             return (
               <div
                 key={call.id}
@@ -98,7 +111,7 @@ export function CallsView({ calls, presenceMap, onStartCall }: CallsViewProps) {
                 </div>
                 <button
                   type="button"
-                  onClick={() => onStartCall(call.name, call.initials, call.avatarUrl)}
+                  onClick={() => onStartCall(call.name, call.initials, call.avatarUrl, call.peerUid)}
                   aria-label={`Panggil ${call.name}`}
                   className="flex h-10 w-10 items-center justify-center rounded-full cursor-pointer"
                   style={{ color: 'var(--lc-accent-fg)' }}

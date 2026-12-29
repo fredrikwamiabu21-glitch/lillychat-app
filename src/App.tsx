@@ -1,25 +1,47 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
-  DEFAULT_MEDIA_EDIT,
-  INITIAL_CALLS,
-  INITIAL_CHATS,
-  INITIAL_CONTACTS,
-  INITIAL_PRESENCE_MAP,
-  INITIAL_STORIES,
-  PROFILE_LINK,
-} from './data/seedData';
+  collection,
+  limit,
+  onSnapshot,
+  query,
+  where,
+  type Timestamp,
+} from 'firebase/firestore';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
 import {
+  acceptFriendRequest,
+  castPollVote,
+  createGroupChat,
+  declineFriendRequest,
+  ensureUserProfile,
+  fetchPublicUser,
+  logCallEntry,
+  publishStory,
+  sendChatMessage,
+  sendFriendRequestByHandle,
+  syncAcceptedOutgoingContact,
+  syncLillyStreamState,
+  updateMyNotifPreference,
+  updateMyPresence,
+  updateMyProfile,
+} from './services/lillyService';
+import { DEFAULT_MEDIA_EDIT } from './data/seedData';
+import {
+  buildDmChatId,
   countUnreadChats,
   currentClockDot,
+  formatRelativeTimeId,
   formatSec,
   getInitials,
-  votePoll,
+  sanitizeHandle,
+  tallyPollVotes,
 } from './utils/chatLogic';
 import { BrandMark } from './components/BrandMark';
 import { LoginView } from './components/LoginView';
 import { DesktopNavRail, MobileBottomNav } from './components/Navigation';
 import { ChatsView } from './components/ChatsView';
-import { ChatRoomView } from './components/ChatRoomView';
+import { ChatRoomView, type PollStateEntry } from './components/ChatRoomView';
 import { ContactsView } from './components/ContactsView';
 import { CallsView } from './components/CallsView';
 import { ActiveCallView } from './components/ActiveCallView';
@@ -39,18 +61,20 @@ import {
 } from './components/Overlays';
 import type {
   CallLogItem,
+  ChatMessage,
   ChatThread,
   ContactItem,
+  FriendRequestDoc,
   LillyStreamActivityType,
   LillyStreamState,
   MainTab,
   MediaEditState,
-  PendingFriendRequest,
   PresenceState,
   ProfileData,
   StorySlide,
   StoryThread,
   ThemeMode,
+  UserPublicProfile,
 } from './types/chat';
 
 function getInitialTheme(): ThemeMode {
@@ -63,38 +87,61 @@ function getInitialTheme(): ThemeMode {
   return 'dark';
 }
 
-function shouldAutoStart(): boolean {
+function getInviteHandleFromUrl(): string | null {
   try {
-    return new URLSearchParams(window.location.search).get('autostart') === '1';
+    const val = new URLSearchParams(window.location.search).get('add');
+    return val ? sanitizeHandle(val) : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function tsToMs(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (typeof (val as Timestamp).toMillis === 'function') return (val as Timestamp).toMillis();
+  return 0;
 }
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(shouldAutoStart);
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [myPublic, setMyPublic] = useState<UserPublicProfile | null>(null);
+
   const [activeTab, setActiveTab] = useState<MainTab>('chats');
   const [mobileRoomOpen, setMobileRoomOpen] = useState(false);
 
-  const [chats, setChats] = useState<ChatThread[]>(INITIAL_CHATS);
-  const [activeChatId, setActiveChatId] = useState<string>('nadia');
-  const [contacts, setContacts] = useState<ContactItem[]>(INITIAL_CONTACTS);
-  const [calls, setCalls] = useState<CallLogItem[]>(INITIAL_CALLS);
-  const [stories, setStories] = useState<StoryThread[]>(INITIAL_STORIES);
-  const [myStories, setMyStories] = useState<StorySlide[]>([]);
-  const [presenceMap, setPresenceMap] = useState<Record<string, PresenceState>>(INITIAL_PRESENCE_MAP);
+  const [contacts, setContacts] = useState<ContactItem[]>([]);
+  const [calls, setCalls] = useState<CallLogItem[]>([]);
+  const [rawChats, setRawChats] = useState<ChatThread[]>([]);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [activeMessages, setActiveMessages] = useState<ChatMessage[]>([]);
+  const [pollStateMap, setPollStateMap] = useState<Record<string, PollStateEntry>>({});
+  const [seenStoryIds, setSeenStoryIds] = useState<Record<string, boolean>>({});
+  const [storyDocs, setStoryDocs] = useState<
+    Array<{
+      id: string;
+      authorUid: string;
+      authorName: string;
+      authorInitials: string;
+      authorPhotoURL?: string;
+      slide: StorySlide;
+      createdAtMs: number;
+    }>
+  >([]);
+  const [peerProfiles, setPeerProfiles] = useState<Record<string, UserPublicProfile>>({});
+  const [incomingRequests, setIncomingRequests] = useState<FriendRequestDoc[]>([]);
   const [myPresence, setMyPresence] = useState<PresenceState>('in_app');
-
-  const [pollVotes, setPollVotes] = useState<[number, number]>([2, 3]);
-  const [pollSelected, setPollSelected] = useState<0 | 1>(1);
   const [notifOn, setNotifOn] = useState(true);
 
   const [profile, setProfile] = useState<ProfileData>({
-    name: 'Ardi Rahman',
-    handle: '@ardi.studio',
-    phone: '+62 812-3456-7890',
-    initials: 'AR',
+    name: '',
+    handle: '@pengguna',
+    phone: '',
+    email: '',
+    initials: 'LC',
     coverUrl: null,
     coverType: 'none',
     coverEdit: { ...DEFAULT_MEDIA_EDIT },
@@ -111,6 +158,7 @@ export default function App() {
 
   // Modals & overlays
   const [activeCall, setActiveCall] = useState<{
+    peerUid?: string;
     name: string;
     initials: string;
     avatarUrl?: string;
@@ -120,7 +168,6 @@ export default function App() {
   const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [sosTarget, setSosTarget] = useState<string | null>(null);
   const [videoRecOpen, setVideoRecOpen] = useState(false);
-  const [friendRequest, setFriendRequest] = useState<PendingFriendRequest | null>(null);
 
   // Story & Cover Studio drafts
   const [studioMode, setStudioMode] = useState<'story' | 'cover' | null>(null);
@@ -139,11 +186,16 @@ export default function App() {
 
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const inviteHandledRef = useRef(false);
+  const msgInitDoneRef = useRef<string | null>(null);
+  const seenPingIdsRef = useRef<Set<string>>(new Set());
+  const lastPresenceSentRef = useRef<PresenceState>('in_app');
+  const syncedAcceptedRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2000);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
   }, []);
 
   // Sync Tailwind .dark class and theme-color meta tag
@@ -159,32 +211,6 @@ export default function App() {
     }
   }, [theme]);
 
-  // Automatic 3-State Presence Detection
-  useEffect(() => {
-    const updatePresence = () => {
-      if (navigator.onLine === false) {
-        setMyPresence('offline');
-      } else if (document.hidden || !document.hasFocus()) {
-        setMyPresence('away');
-      } else {
-        setMyPresence('in_app');
-      }
-    };
-    updatePresence();
-    document.addEventListener('visibilitychange', updatePresence);
-    window.addEventListener('focus', updatePresence);
-    window.addEventListener('blur', updatePresence);
-    window.addEventListener('online', updatePresence);
-    window.addEventListener('offline', updatePresence);
-    return () => {
-      document.removeEventListener('visibilitychange', updatePresence);
-      window.removeEventListener('focus', updatePresence);
-      window.removeEventListener('blur', updatePresence);
-      window.removeEventListener('online', updatePresence);
-      window.removeEventListener('offline', updatePresence);
-    };
-  }, []);
-
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
       const next = prev === 'dark' ? 'light' : 'dark';
@@ -193,252 +219,708 @@ export default function App() {
     });
   }, [showToast]);
 
-  const activeChat = chats.find((c) => c.id === activeChatId) ?? chats[0];
-  const unreadTotal = countUnreadChats(chats);
-
-  // On desktop split-view, the open chat thread is already visible, so clear its unread badge.
+  // 1. Auth readiness gate & profile bootstrap
   useEffect(() => {
-    if (!isLoggedIn || activeTab !== 'chats') return;
-    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
-      setChats((prev) =>
-        prev.some((c) => c.id === activeChatId && c.unread > 0)
-          ? prev.map((c) => (c.id === activeChatId ? { ...c, unread: 0 } : c))
-          : prev
-      );
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      setUser(fbUser);
+      if (!fbUser) {
+        setMyPublic(null);
+        setContacts([]);
+        setCalls([]);
+        setRawChats([]);
+        setActiveMessages([]);
+        setStoryDocs([]);
+        setIncomingRequests([]);
+        setActiveChatId(null);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        const { publicProfile, phone, notifOn: savedNotif } = await ensureUserProfile(fbUser);
+        setMyPublic(publicProfile);
+        setNotifOn(savedNotif);
+        setProfile((prev) => ({
+          ...prev,
+          uid: publicProfile.uid,
+          name: publicProfile.name,
+          handle: publicProfile.handle,
+          phone,
+          email: fbUser.email || '',
+          initials: publicProfile.initials,
+          coverMusicLabel: publicProfile.coverMusicLabel || 'Senja di Pantai',
+          avatarUrl: publicProfile.photoURL || null,
+          avatarType: publicProfile.photoURL ? 'image' : 'none',
+        }));
+        setLillyStream({
+          connected: Boolean(publicProfile.lillyStreamConnected),
+          activity: publicProfile.lillyStreamActivity
+            ? { type: publicProfile.lillyStreamActivity, time: 'Aktif' }
+            : null,
+        });
+        lastPresenceSentRef.current = 'in_app';
+        setLoginError(null);
+
+        // Handle ?add=@handle invite link automatically after login
+        const inviteHandle = getInviteHandleFromUrl();
+        if (inviteHandle && !inviteHandledRef.current) {
+          inviteHandledRef.current = true;
+          const res = await sendFriendRequestByHandle(publicProfile, inviteHandle);
+          if (res.status === 'sent') {
+            showToast(`Permintaan pertemanan dikirim ke ${res.targetName || `@${inviteHandle}`}`);
+          } else if (res.status === 'already_contact') {
+            showToast(`Anda sudah terhubung dengan ${res.targetName}`);
+          } else if (res.status === 'not_found') {
+            showToast(`Pengguna @${inviteHandle} belum ditemukan`);
+          }
+          try {
+            window.history.replaceState({}, '', window.location.pathname);
+          } catch {
+            // Ignore
+          }
+        }
+      } catch (err) {
+        console.error('Bootstrap profile failed:', err);
+        setLoginError('Gagal memuat profil akun. Pastikan koneksi internet aktif lalu coba lagi.');
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return unsubscribe;
+  }, [showToast]);
+
+  // 2. Automatic 3-State Presence Detection synced to Firestore (debounced & change-gated)
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!authReady || !uid) return;
+
+    let timer: number | null = null;
+    const syncPresence = (next: PresenceState) => {
+      setMyPresence(next);
+      if (next === lastPresenceSentRef.current) return;
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        lastPresenceSentRef.current = next;
+        updateMyPresence(uid, next).catch(() => {});
+      }, 1200);
+    };
+
+    const evaluate = () => {
+      if (navigator.onLine === false) syncPresence('offline');
+      else if (document.hidden || !document.hasFocus()) syncPresence('away');
+      else syncPresence('in_app');
+    };
+
+    evaluate();
+    document.addEventListener('visibilitychange', evaluate);
+    window.addEventListener('focus', evaluate);
+    window.addEventListener('blur', evaluate);
+    window.addEventListener('online', evaluate);
+    window.addEventListener('offline', evaluate);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', evaluate);
+      window.removeEventListener('focus', evaluate);
+      window.removeEventListener('blur', evaluate);
+      window.removeEventListener('online', evaluate);
+      window.removeEventListener('offline', evaluate);
+    };
+  }, [authReady, user?.uid]);
+
+  // 3. Live Firestore Subscriptions (strictly scoped & bounded)
+  const uid = user?.uid;
+
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const q = query(collection(db, 'users', uid, 'contacts'), limit(100));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list: ContactItem[] = snap.docs.map((d) => {
+          const data = d.data();
+          const name = String(data.name || 'Teman');
+          return {
+            id: d.id,
+            contactUid: String(data.contactUid || d.id),
+            group: name[0]?.toUpperCase() || '#',
+            name,
+            handle: typeof data.handle === 'string' ? data.handle : undefined,
+            initials: String(data.initials || getInitials(name)),
+            avatarUrl: typeof data.photoURL === 'string' ? data.photoURL : undefined,
+            color: (data.color as 'sage' | 'terra' | 'slate') || 'sage',
+            chatId: String(data.chatId || buildDmChatId(uid, d.id)),
+          };
+        });
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        setContacts(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/contacts`)
+    );
+  }, [authReady, uid]);
+
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const q = query(collection(db, 'users', uid, 'calls'), limit(50));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              ts: tsToMs(data.createdAt),
+              item: {
+                id: d.id,
+                peerUid: typeof data.peerUid === 'string' ? data.peerUid : undefined,
+                name: String(data.peerName || 'Pengguna'),
+                initials: String(data.peerInitials || 'LC'),
+                color: (data.color as 'sage' | 'terra' | 'slate') || 'sage',
+                avatarUrl: typeof data.peerAvatarUrl === 'string' ? data.peerAvatarUrl : undefined,
+                type: (data.type as 'in' | 'out') || 'out',
+                missed: Boolean(data.missed),
+                meta: String(data.meta || 'Keluar'),
+              } as CallLogItem,
+            };
+          })
+          .sort((a, b) => b.ts - a.ts)
+          .map((x) => x.item);
+        setCalls(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/calls`)
+    );
+  }, [authReady, uid]);
+
+  // Friend requests (incoming pending & outgoing accepted auto-sync)
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const inQ = query(collection(db, 'friendRequests'), where('toUid', '==', uid), limit(25));
+    const unsubIn = onSnapshot(
+      inQ,
+      (snap) => {
+        const list: FriendRequestDoc[] = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<FriendRequestDoc, 'id'>) }))
+          .filter((r) => r.status === 'pending');
+        setIncomingRequests(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'friendRequests')
+    );
+
+    const outQ = query(collection(db, 'friendRequests'), where('fromUid', '==', uid), limit(25));
+    const unsubOut = onSnapshot(
+      outQ,
+      (snap) => {
+        for (const d of snap.docs) {
+          const data = d.data() as Omit<FriendRequestDoc, 'id'>;
+          if (data.status === 'accepted' && !syncedAcceptedRef.current.has(d.id)) {
+            syncedAcceptedRef.current.add(d.id);
+            void syncAcceptedOutgoingContact(uid, { id: d.id, ...data });
+          }
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'friendRequests')
+    );
+
+    return () => {
+      unsubIn();
+      unsubOut();
+    };
+  }, [authReady, uid]);
+
+  // Live chats inbox
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const q = query(collection(db, 'chats'), where('memberUids', 'array-contains', uid), limit(40));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const threads: ChatThread[] = snap.docs
+          .map((d) => {
+            const data = d.data();
+            const members = Array.isArray(data.memberUids) ? (data.memberUids as string[]) : [];
+            const isGroup = Boolean(data.isGroup);
+            const peerUid = !isGroup ? members.find((m) => m !== uid) : undefined;
+            const updatedAtMs = tsToMs(data.updatedAt);
+            return {
+              id: d.id,
+              name: String(data.name || 'Obrolan'),
+              initials: String(data.initials || 'LC'),
+              color: (data.color as 'sage' | 'terra' | 'slate') || 'sage',
+              avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : undefined,
+              isGroup,
+              archived: false,
+              pinned: Boolean(data.pinned),
+              pinnedText: typeof data.pinnedText === 'string' ? data.pinnedText : undefined,
+              unread: 0,
+              time: updatedAtMs ? currentClockDot(new Date(updatedAtMs)) : '',
+              updatedAtMs,
+              subtitle: typeof data.subtitle === 'string' ? data.subtitle : isGroup ? `${members.length} anggota` : 'Obrolan pribadi',
+              lastMessagePreview: typeof data.lastMessage === 'string' ? data.lastMessage : 'Belum ada pesan',
+              memberUids: members,
+              peerUid,
+              messages: [],
+            };
+          })
+          .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+
+        setRawChats(threads);
+        setActiveChatId((prev) => {
+          if (prev && threads.some((t) => t.id === prev)) return prev;
+          return threads[0]?.id ?? null;
+        });
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'chats')
+    );
+  }, [authReady, uid]);
+
+  // Fetch public profiles (name, avatar, presence) for contacts and DM peers
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const needed = new Set<string>();
+    for (const c of contacts) if (c.contactUid) needed.add(c.contactUid);
+    for (const ch of rawChats) if (ch.peerUid) needed.add(ch.peerUid);
+    for (const s of storyDocs) if (s.authorUid && s.authorUid !== uid) needed.add(s.authorUid);
+
+    const missing = Array.from(needed).filter((id) => !peerProfiles[id]);
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    Promise.all(missing.map((id) => fetchPublicUser(id))).then((results) => {
+      if (cancelled) return;
+      setPeerProfiles((prev) => {
+        const next = { ...prev };
+        for (const p of results) if (p) next[p.uid] = p;
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, uid, contacts, rawChats, storyDocs, peerProfiles]);
+
+  // Live messages for active chat (+ real-time incoming PING!!! SOS trigger)
+  useEffect(() => {
+    if (!authReady || !uid || !activeChatId) {
+      setActiveMessages([]);
+      return;
     }
-  }, [isLoggedIn, activeTab, activeChatId]);
+    msgInitDoneRef.current = null;
+    const path = `chats/${activeChatId}/messages`;
+    const q = query(collection(db, path), limit(120));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list: ChatMessage[] = snap.docs
+          .map((d) => {
+            const data = d.data();
+            const createdAtMs = tsToMs(data.createdAt);
+            const kind = String(data.kind || 'text');
+            const senderUid = String(data.senderUid || '');
+            return {
+              id: d.id,
+              side: (senderUid === uid ? 'out' : 'in') as 'in' | 'out',
+              senderUid,
+              sender: String(data.senderName || 'Pengguna'),
+              senderColor: (data.senderColor as 'sage' | 'terra') || 'sage',
+              text: typeof data.text === 'string' ? data.text : '',
+              time: createdAtMs ? currentClockDot(new Date(createdAtMs)) : currentClockDot(),
+              createdAtMs,
+              isPing: kind === 'ping',
+              isPoll: kind === 'poll',
+              pollQuestion: typeof data.pollQuestion === 'string' ? data.pollQuestion : undefined,
+              pollOptions:
+                kind === 'poll'
+                  ? ([String(data.pollOption0 || 'Opsi 1'), String(data.pollOption1 || 'Opsi 2')] as [string, string])
+                  : undefined,
+              voiceNote:
+                kind === 'voice' ? { id: d.id, dur: String(data.attachmentMeta || '0:05') } : undefined,
+              videoNote:
+                kind === 'video' ? { id: d.id, dur: String(data.attachmentMeta || '0:06') } : undefined,
+              doc:
+                kind === 'doc'
+                  ? { name: String(data.attachmentName || 'Berkas'), sub: String(data.attachmentMeta || 'Dokumen') }
+                  : undefined,
+            };
+          })
+          .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+
+        if (msgInitDoneRef.current !== activeChatId) {
+          msgInitDoneRef.current = activeChatId;
+          for (const m of list) {
+            if (m.isPing) seenPingIdsRef.current.add(m.id);
+          }
+        } else {
+          for (const m of list) {
+            if (m.isPing && m.side === 'in' && !seenPingIdsRef.current.has(m.id)) {
+              seenPingIdsRef.current.add(m.id);
+              setSosTarget(m.sender || 'Teman');
+            }
+          }
+        }
+        setActiveMessages(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, path)
+    );
+  }, [authReady, uid, activeChatId]);
+
+  // Live poll votes for poll messages inside active chat
+  const pollIdsKey = activeMessages
+    .filter((m) => m.isPoll)
+    .map((m) => m.id)
+    .join(',');
+
+  useEffect(() => {
+    if (!authReady || !uid || !activeChatId || !pollIdsKey) return;
+    const pollIds = pollIdsKey.split(',').filter(Boolean);
+    const unsubs = pollIds.map((msgId) => {
+      const path = `chats/${activeChatId}/messages/${msgId}/votes`;
+      return onSnapshot(
+        query(collection(db, path), limit(100)),
+        (snap) => {
+          const allVotes = snap.docs.map((d) => ({ uid: d.id, choice: Number(d.data().choice) }));
+          const counts = tallyPollVotes(allVotes);
+          const mine = allVotes.find((v) => v.uid === uid);
+          const myChoice: 0 | 1 | null = mine ? (mine.choice === 0 ? 0 : 1) : null;
+          setPollStateMap((prev) => ({ ...prev, [msgId]: { counts, myChoice } }));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, path)
+      );
+    });
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [authReady, uid, activeChatId, pollIdsKey]);
+
+  // Live stories visible to me
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const q = query(collection(db, 'stories'), where('visibleTo', 'array-contains', uid), limit(60));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const docs = snap.docs
+          .map((d) => {
+            const data = d.data();
+            const createdAtMs = tsToMs(data.createdAt);
+            return {
+              id: d.id,
+              authorUid: String(data.authorUid || ''),
+              authorName: String(data.authorName || 'Pengguna'),
+              authorInitials: String(data.authorInitials || 'LC'),
+              authorPhotoURL: typeof data.authorPhotoURL === 'string' ? data.authorPhotoURL : undefined,
+              createdAtMs,
+              slide: {
+                id: d.id,
+                text: String(data.text || ''),
+                time: formatRelativeTimeId(createdAtMs),
+                mediaType: (data.mediaType as 'photo' | 'video') || 'photo',
+                durationSec: Number(data.durationSec || 30),
+                badge: String(data.badge || 'Story'),
+                music: typeof data.music === 'string' ? data.music : null,
+                tags: Array.isArray(data.tags) ? (data.tags as string[]) : undefined,
+                source: (data.source as 'lillychat' | 'lillystream') || 'lillychat',
+                isLive: Boolean(data.isLive),
+                bg: String(data.bg || 'linear-gradient(155deg,#243830 0%,#151C19 60%,#111312 100%)'),
+              } as StorySlide,
+            };
+          })
+          .sort((a, b) => a.createdAtMs - b.createdAtMs);
+        setStoryDocs(docs);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'stories')
+    );
+  }, [authReady, uid]);
+
+  // Derive hydrated chats, presence map, and stories
+  const presenceMap = useMemo(() => {
+    const map: Record<string, PresenceState> = {};
+    for (const [pUid, p] of Object.entries(peerProfiles)) {
+      map[pUid] = p.presence;
+      map[p.name] = p.presence;
+    }
+    if (uid) map[uid] = myPresence;
+    return map;
+  }, [peerProfiles, uid, myPresence]);
+
+  const chats = useMemo<ChatThread[]>(() => {
+    return rawChats.map((ch) => {
+      const peer = ch.peerUid ? peerProfiles[ch.peerUid] : undefined;
+      return {
+        ...ch,
+        name: peer ? peer.name : ch.name,
+        initials: peer ? peer.initials : ch.initials,
+        avatarUrl: peer?.photoURL || ch.avatarUrl,
+        messages: ch.id === activeChatId ? activeMessages : [],
+      };
+    });
+  }, [rawChats, peerProfiles, activeChatId, activeMessages]);
+
+  const { myStories, friendStories } = useMemo(() => {
+    const mine: StorySlide[] = [];
+    const grouped = new Map<string, StoryThread>();
+    for (const entry of storyDocs) {
+      if (entry.authorUid === uid) {
+        mine.push(entry.slide);
+      } else {
+        const peer = peerProfiles[entry.authorUid];
+        const existing = grouped.get(entry.authorUid);
+        if (existing) {
+          existing.items.push(entry.slide);
+        } else {
+          grouped.set(entry.authorUid, {
+            id: entry.authorUid,
+            authorUid: entry.authorUid,
+            name: peer?.name || entry.authorName,
+            initials: peer?.initials || entry.authorInitials,
+            color: 'sage',
+            avatarUrl: peer?.photoURL || entry.authorPhotoURL,
+            seen: Boolean(seenStoryIds[entry.authorUid]),
+            items: [entry.slide],
+          });
+        }
+      }
+    }
+    return { myStories: mine, friendStories: Array.from(grouped.values()) };
+  }, [storyDocs, uid, peerProfiles, seenStoryIds]);
+
+  const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
+  const unreadTotal = countUnreadChats(chats);
+  const shareUrl = `${window.location.origin}/?add=${encodeURIComponent(profile.handle)}`;
+  const activeFriendRequest = incomingRequests[0] ?? null;
+
+  // --- Handlers ---
+  const handleGoogleSignIn = async () => {
+    setLoginError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('popup-closed-by-user')) {
+        setLoginError('Jendela login ditutup sebelum selesai.');
+      } else {
+        setLoginError('Gagal masuk dengan Google. Izinkan popup browser lalu coba kembali.');
+      }
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      if (uid) {
+        await updateMyPresence(uid, 'offline').catch(() => {});
+      }
+      await signOut(auth);
+      showToast('Berhasil keluar dari akun');
+    } catch {
+      showToast('Gagal keluar dari akun');
+    }
+  };
 
   const handleOpenChat = (chatId: string) => {
     setActiveChatId(chatId);
     setActiveTab('chats');
     setMobileRoomOpen(true);
-    setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, unread: 0 } : c)));
   };
 
-  const handleSendMessage = (text: string) => {
-    const t = currentClockDot();
-    setChats((prev) =>
-      prev.map((c) =>
-        c.id === activeChat.id
-          ? {
-              ...c,
-              time: t,
-              messages: [...c.messages, { id: `m-${Date.now()}`, side: 'out', text, time: t }],
-            }
-          : c
-      )
-    );
+  const handleAddByHandle = async (rawHandle: string) => {
+    if (!myPublic) return;
+    try {
+      const res = await sendFriendRequestByHandle(myPublic, rawHandle);
+      if (res.status === 'sent') showToast(`Permintaan pertemanan dikirim ke ${res.targetName}`);
+      else if (res.status === 'already_contact') showToast(`Sudah berteman dengan ${res.targetName}`);
+      else if (res.status === 'self') showToast('Itu adalah username Anda sendiri');
+      else showToast('Username tidak ditemukan di LillyChat');
+    } catch {
+      showToast('Gagal mengirim permintaan pertemanan');
+    }
   };
 
-  const handleSendVoiceNote = (duration: string) => {
-    const t = currentClockDot();
-    setChats((prev) =>
-      prev.map((c) =>
-        c.id === activeChat.id
-          ? {
-              ...c,
-              time: t,
-              messages: [
-                ...c.messages,
-                { id: `vn-${Date.now()}`, side: 'out', time: t, voiceNote: { id: `v-${Date.now()}`, dur: duration } },
-              ],
-            }
-          : c
-      )
-    );
+  const handleCreateGroup = async (name: string, memberUids: string[]) => {
+    if (!myPublic) return;
+    try {
+      const chatId = await createGroupChat(myPublic, name, memberUids);
+      setActiveChatId(chatId);
+      setActiveTab('chats');
+      setMobileRoomOpen(true);
+      showToast(`Grup "${name}" dibuat`);
+    } catch {
+      showToast('Gagal membuat grup');
+    }
   };
 
-  const handleSendVideoNote = (duration: string) => {
-    const t = currentClockDot();
+  const handleAcceptRequest = async () => {
+    if (!myPublic || !activeFriendRequest) return;
+    try {
+      const chatId = await acceptFriendRequest(myPublic, activeFriendRequest);
+      setActiveChatId(chatId);
+      setActiveTab('chats');
+      setMobileRoomOpen(true);
+      showToast(`${activeFriendRequest.fromName} ditambahkan ke Kontak & Obrolan!`);
+    } catch {
+      showToast('Gagal menerima permintaan');
+    }
+  };
+
+  const handleDeclineRequest = async () => {
+    if (!activeFriendRequest) return;
+    try {
+      await declineFriendRequest(activeFriendRequest.id);
+      showToast('Permintaan pertemanan ditolak');
+    } catch {
+      showToast('Gagal menolak permintaan');
+    }
+  };
+
+  const handleSendMessage = async (text: string) => {
+    if (!myPublic || !activeChat) return;
+    await sendChatMessage(activeChat.id, myPublic, { kind: 'text', text });
+  };
+
+  const handleSendVoiceNote = async (duration: string) => {
+    if (!myPublic || !activeChat) return;
+    await sendChatMessage(activeChat.id, myPublic, {
+      kind: 'voice',
+      text: `Voice note (${duration})`,
+      attachmentMeta: duration,
+    });
+  };
+
+  const handleSendVideoNote = async (duration: string) => {
     setVideoRecOpen(false);
-    setChats((prev) =>
-      prev.map((c) =>
-        c.id === activeChat.id
-          ? {
-              ...c,
-              time: t,
-              messages: [
-                ...c.messages,
-                { id: `vid-${Date.now()}`, side: 'out', time: t, videoNote: { id: `vn-${Date.now()}`, dur: duration } },
-              ],
-            }
-          : c
-      )
-    );
+    if (!myPublic || !activeChat) return;
+    await sendChatMessage(activeChat.id, myPublic, {
+      kind: 'video',
+      text: `Video instan (${duration})`,
+      attachmentMeta: duration,
+    });
     showToast('Pesan video instan terkirim');
   };
 
-  const handleSendPing = () => {
-    const t = currentClockDot();
-    setChats((prev) =>
-      prev.map((c) =>
-        c.id === activeChat.id
-          ? {
-              ...c,
-              time: t,
-              messages: [...c.messages, { id: `ping-${Date.now()}`, side: 'out', isPing: true, time: t }],
-            }
-          : c
-      )
-    );
+  const handleSendPing = async () => {
+    if (!myPublic || !activeChat) return;
+    await sendChatMessage(activeChat.id, myPublic, {
+      kind: 'ping',
+      text: 'PING!!! · S.O.S. Flash & Getar',
+    });
     setSosTarget(activeChat.name);
   };
 
-  const handleVotePoll = (choice: 0 | 1) => {
-    if (choice === pollSelected) return;
-    const next = votePoll(pollVotes, pollSelected, choice);
-    setPollVotes(next.votes);
-    setPollSelected(next.selected);
-    showToast('Pilihan polling diperbarui');
+  const handleCreatePoll = async (question: string, opt0: string, opt1: string) => {
+    if (!myPublic || !activeChat) return;
+    await sendChatMessage(activeChat.id, myPublic, {
+      kind: 'poll',
+      text: question,
+      pollQuestion: question,
+      pollOption0: opt0,
+      pollOption1: opt1,
+    });
+    showToast('Polling live terkirim');
   };
 
-  const handleStartCall = (name: string, initials: string, avatarUrl?: string) => {
-    setActiveCall({ name, initials, avatarUrl });
+  const handleVotePoll = async (messageId: string, choice: 0 | 1) => {
+    if (!uid || !activeChat) return;
+    await castPollVote(activeChat.id, messageId, uid, choice);
+    showToast('Pilihan polling disimpan');
   };
 
-  const handleEndCall = (durationSec: number) => {
-    if (activeCall) {
-      const entry: CallLogItem = {
-        id: `call-${Date.now()}`,
-        name: activeCall.name,
-        initials: activeCall.initials,
-        color: 'sage',
-        avatarUrl: activeCall.avatarUrl,
-        type: 'out',
-        missed: false,
+  const handleStartCall = (name: string, initials: string, avatarUrl?: string, peerUid?: string) => {
+    setActiveCall({ name, initials, avatarUrl, peerUid });
+  };
+
+  const handleEndCall = async (durationSec: number) => {
+    if (activeCall && uid) {
+      await logCallEntry(uid, {
+        peerUid: activeCall.peerUid,
+        peerName: activeCall.name,
+        peerInitials: activeCall.initials,
+        peerAvatarUrl: activeCall.avatarUrl,
+        durationSec,
         meta: `Keluar · ${formatSec(durationSec)} · ${currentClockDot()}`,
-      };
-      setCalls((prev) => [entry, ...prev]);
+      });
     }
     setActiveCall(null);
   };
 
   const handleOpenStory = (storyId: string) => {
     if (storyId !== '__mine__') {
-      setStories((prev) => prev.map((s) => (s.id === storyId ? { ...s, seen: true } : s)));
+      setSeenStoryIds((prev) => ({ ...prev, [storyId]: true }));
     }
     setViewerStoryId(storyId);
   };
 
-  const handleReplyToStory = (storyId: string, text: string) => {
-    if (storyId === '__mine__') return;
-    const t = currentClockDot();
-    setChats((prev) =>
-      prev.map((c) =>
-        c.id === storyId
-          ? {
-              ...c,
-              time: t,
-              messages: [...c.messages, { id: `sr-${Date.now()}`, side: 'out', text: `Balasan story: ${text}`, time: t }],
-            }
-          : c
-      )
-    );
+  const handleReplyToStory = async (storyId: string, text: string) => {
+    if (!myPublic || storyId === '__mine__') return;
+    const chatId = buildDmChatId(myPublic.uid, storyId);
+    const matchingChat = chats.find((c) => c.id === chatId);
+    if (!matchingChat) {
+      showToast('Balasan hanya bisa dikirim ke kontak yang sudah terhubung');
+      return;
+    }
+    await sendChatMessage(chatId, myPublic, { kind: 'text', text: `Balasan story: ${text}` });
   };
 
-  const handlePublishStoryFromPreview = () => {
-    const slide: StorySlide = {
-      id: `ms-${Date.now()}`,
+  const handlePublishStoryFromPreview = async () => {
+    if (!myPublic) return;
+    await publishStory(myPublic, contacts, {
       text: storyDraftCaption.trim() || (storyDraftType === 'video' ? 'Story video baru' : 'Story foto baru'),
-      time: 'Baru saja',
       mediaType: storyDraftType,
-      mediaUrl: storyDraftUrl,
-      durationSec: storyDraftType === 'video' ? 45 : 30,
       badge: storyDraftType === 'video' ? 'Video' : 'Foto',
       music: storyDraftMusic || null,
       tags: storyDraftTags.length ? [...storyDraftTags] : undefined,
       bg: 'linear-gradient(155deg,#243830 0%,#151C19 60%,#111312 100%)',
-      edit: { ...storyDraftEdit },
-    };
-    setMyStories((prev) => [...prev, slide]);
+      source: 'lillychat',
+      isLive: false,
+      durationSec: storyDraftType === 'video' ? 45 : 30,
+    });
     setStoryDraftCaption('');
     setStoryDraftUrl(null);
     setStoryDraftTags([]);
     setStoryDraftEdit({ ...DEFAULT_MEDIA_EDIT });
     setFullPreviewMode(null);
     setActiveTab('stories');
-    showToast('Story berhasil dibagikan');
+    showToast('Story live berhasil dibagikan ke kontak Anda');
   };
 
-  const handleLillyStreamToggle = () => {
-    setLillyStream((prev) => {
-      if (prev.connected) {
-        setMyStories((s) => s.filter((x) => x.source !== 'lillystream'));
-        showToast('Tautan LillyStream diputus');
-        return { connected: false, activity: null };
-      }
-      showToast(`Terhubung dengan LillyStream (${profile.handle})`);
-      return { connected: true, activity: null };
-    });
-  };
-
-  const handleLillyStreamAction = (type: LillyStreamActivityType) => {
-    setMyStories((prev) => prev.filter((item) => item.source !== 'lillystream'));
-    if (!type) {
-      setLillyStream((prev) => ({ ...prev, activity: null }));
-      showToast('Aktivitas LillyStream dihentikan');
-      return;
-    }
-
-    setLillyStream({ connected: true, activity: { type, time: 'Baru saja' } });
-
-    const newSlide: StorySlide =
-      type === 'live'
-        ? {
-            id: `ls-${Date.now()}`,
-            bg: 'linear-gradient(155deg,#3A1F1D 0%,#181B19 60%,#111312 100%)',
-            badge: 'LIVE · LillyStream',
-            text: `Sedang melakukan Live Streaming di LillyStream (${profile.handle})`,
-            time: 'Baru saja',
-            mediaType: 'video',
-            durationSec: 30,
-            source: 'lillystream',
-            isLive: true,
-          }
-        : type === 'photo'
-        ? {
-            id: `ls-${Date.now()}`,
-            bg: 'linear-gradient(155deg,#1E332A 0%,#181B19 65%,#111312 100%)',
-            badge: 'Foto · LillyStream',
-            text: 'Mengupload Foto baru di LillyStream',
-            time: 'Baru saja',
-            mediaType: 'photo',
-            durationSec: 30,
-            source: 'lillystream',
-          }
-        : {
-            id: `ls-${Date.now()}`,
-            bg: 'linear-gradient(155deg,#243830 0%,#151C19 60%,#111312 100%)',
-            badge: 'Video · LillyStream',
-            text: 'Mengupload Video baru di LillyStream',
-            time: 'Baru saja',
-            mediaType: 'video',
-            durationSec: 30,
-            source: 'lillystream',
-          };
-
-    setMyStories((prev) => [...prev, newSlide]);
+  const handleLillyStreamToggle = async () => {
+    if (!myPublic) return;
+    const nextConnected = !lillyStream.connected;
+    setLillyStream({ connected: nextConnected, activity: null });
+    await syncLillyStreamState(myPublic, contacts, nextConnected, null);
     showToast(
-      type === 'live'
-        ? 'Status LIVE LillyStream otomatis tampil di Status LillyChat'
-        : `Status upload ${type === 'photo' ? 'Foto' : 'Video'} otomatis tampil di Status LillyChat`
+      nextConnected
+        ? `Terhubung dengan LillyStream (${myPublic.handle})`
+        : 'Tautan LillyStream diputus'
+    );
+  };
+
+  const handleLillyStreamAction = async (type: LillyStreamActivityType) => {
+    if (!myPublic) return;
+    setLillyStream({
+      connected: true,
+      activity: type ? { type, time: 'Baru saja' } : null,
+    });
+    await syncLillyStreamState(myPublic, contacts, true, type);
+    showToast(
+      !type
+        ? 'Aktivitas LillyStream dihentikan'
+        : type === 'live'
+        ? 'Status LIVE LillyStream tersinkron ke Story kontak Anda'
+        : `Status upload ${type === 'photo' ? 'Foto' : 'Video'} tersinkron ke Story`
     );
   };
 
   const copyProfileLink = () => {
     if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(PROFILE_LINK).catch(() => {});
+      navigator.clipboard.writeText(shareUrl).catch(() => {});
     }
-    showToast('Link profil disalin!');
+    showToast('Tautan undangan disalin!');
   };
 
   const shareProfileLink = () => {
     if (navigator.share) {
       navigator
         .share({
-          title: `Profil LillyChat — ${profile.name}`,
-          text: 'Ayo berteman dengan saya di LillyChat!',
-          url: PROFILE_LINK,
+          title: `LillyChat — ${profile.name}`,
+          text: `Tambahkan saya di LillyChat (${profile.handle})!`,
+          url: shareUrl,
         })
         .catch(() => {});
     } else {
@@ -446,73 +928,32 @@ export default function App() {
     }
   };
 
-  const handleSimulateInvite = (recipientName: string) => {
-    showToast(`Mengunduh & mendaftarkan ${recipientName}...`);
-    window.setTimeout(() => {
-      setQrOpen(false);
-      setFriendRequest({
-        name: recipientName,
-        initials: getInitials(recipientName),
-        reason: 'Baru saja mengunduh LillyChat dari link Anda & selesai mendaftar! Otomatis mengirim permintaan pertemanan.',
-      });
-    }, 650);
-  };
-
-  const handleAcceptFriend = () => {
-    if (!friendRequest) return;
-    const { name, initials } = friendRequest;
-    const exists = contacts.some((c) => c.name.toLowerCase() === name.toLowerCase());
-    if (!exists) {
-      const chatId = `friend-${Date.now()}`;
-      setPresenceMap((prev) => ({ ...prev, [name]: 'in_app' }));
-      setChats((prev) => [
-        {
-          id: chatId,
-          name,
-          initials,
-          color: 'sage',
-          isGroup: false,
-          archived: false,
-          unread: 1,
-          time: currentClockDot(),
-          subtitle: 'Aktif di aplikasi',
-          messages: [
-            {
-              id: `fr-${Date.now()}`,
-              side: 'in',
-              text: 'Halo Ardi! Saya sudah terhubung dari link profil Anda.',
-              time: currentClockDot(),
-            },
-          ],
-        },
-        ...prev,
-      ]);
-      setContacts((prev) =>
-        [...prev, { id: `ct-${Date.now()}`, group: name[0].toUpperCase(), name, initials, chatId }].sort((a, b) =>
-          a.name.localeCompare(b.name)
-        )
-      );
-    }
-    setFriendRequest(null);
-    showToast(`${name} ditambahkan ke Kontak & Obrolan!`);
-  };
-
   const viewerStory =
     viewerStoryId === '__mine__'
-      ? { id: '__mine__', name: 'Status saya', initials: profile.initials, avatarUrl: undefined, items: myStories }
-      : stories.find((s) => s.id === viewerStoryId);
+      ? { id: '__mine__', name: 'Status saya', initials: profile.initials, avatarUrl: profile.avatarUrl || undefined, items: myStories }
+      : friendStories.find((s) => s.id === viewerStoryId);
 
-  if (!isLoggedIn) {
+  // Loading gate
+  if (!authReady) {
+    return (
+      <div
+        className="flex h-full w-full flex-col items-center justify-center gap-3"
+        style={{ backgroundColor: 'var(--lc-bg)', color: 'var(--lc-text-secondary)' }}
+      >
+        <BrandMark size={40} />
+        <div className="text-[13px] font-medium">Menghubungkan LillyChat...</div>
+      </div>
+    );
+  }
+
+  if (!user) {
     return (
       <>
         <LoginView
           theme={theme}
+          error={loginError}
           onToggleTheme={toggleTheme}
-          onLoginSuccess={(msg) => {
-            setIsLoggedIn(true);
-            showToast(msg);
-          }}
-          onToast={showToast}
+          onGoogleSignIn={handleGoogleSignIn}
         />
         <ToastBanner message={toast} />
       </>
@@ -535,9 +976,7 @@ export default function App() {
         onToggleTheme={toggleTheme}
       />
 
-      {/* Main Responsive Content Area */}
       <main className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
-        {/* Left pane on Desktop (or full screen on Mobile) */}
         <div
           className={`${
             activeTab === 'profile' || activeTab === 'stories'
@@ -564,18 +1003,28 @@ export default function App() {
               contacts={contacts}
               presenceMap={presenceMap}
               onOpenChat={handleOpenChat}
-              onToast={showToast}
+              onAddByHandle={handleAddByHandle}
+              onCreateGroup={handleCreateGroup}
+              onCopyInvite={copyProfileLink}
             />
           )}
 
           {activeTab === 'calls' && (
-            <CallsView calls={calls} presenceMap={presenceMap} onStartCall={handleStartCall} />
+            <CallsView
+              calls={calls}
+              contacts={contacts}
+              presenceMap={presenceMap}
+              onStartCall={handleStartCall}
+              onToast={showToast}
+            />
           )}
 
           {activeTab === 'stories' && (
             <StoriesView
+              userInitials={profile.initials}
+              userAvatarUrl={profile.avatarUrl}
               myStories={myStories}
-              stories={stories}
+              stories={friendStories}
               myPresence={myPresence}
               presenceMap={presenceMap}
               lillyStream={lillyStream}
@@ -597,16 +1046,18 @@ export default function App() {
               myPresence={myPresence}
               lillyStream={lillyStream}
               onToggleTheme={toggleTheme}
-              onToggleNotif={() => {
-                setNotifOn((v) => {
-                  showToast(!v ? 'Notifikasi diaktifkan' : 'Notifikasi dibisukan');
-                  return !v;
-                });
+              onToggleNotif={async () => {
+                const next = !notifOn;
+                setNotifOn(next);
+                if (uid) {
+                  await updateMyNotifPreference(uid, profile.email || '', profile.phone, next);
+                }
+                showToast(next ? 'Notifikasi diaktifkan' : 'Notifikasi dibisukan');
               }}
               onOpenQr={() => setQrOpen(true)}
               onOpenEditProfile={() => setProfileEditOpen(true)}
               onOpenCoverStudio={() => setStudioMode('cover')}
-              onOpenLogin={() => setIsLoggedIn(false)}
+              onOpenLogin={handleSignOut}
               onToggleLillyStream={handleLillyStreamToggle}
               onLillyStreamAction={handleLillyStreamAction}
               onOpenMyStory={() => myStories.length && handleOpenStory('__mine__')}
@@ -615,35 +1066,47 @@ export default function App() {
           )}
         </div>
 
-        {/* Right Chat Room Pane (always visible on Desktop for Chats/Contacts/Calls, toggled on Mobile) */}
         {(activeTab === 'chats' || activeTab === 'contacts' || activeTab === 'calls') && (
           <div className={`${mobileRoomOpen ? 'flex' : 'hidden lg:flex'} flex-1 min-w-0 h-full`}>
             {activeChat ? (
               <ChatRoomView
                 chat={activeChat}
-                presence={presenceMap[activeChat.name] ?? 'offline'}
-                pollVotes={pollVotes}
-                pollSelected={pollSelected}
+                presence={activeChat.isGroup ? 'in_app' : presenceMap[activeChat.peerUid || activeChat.name] ?? 'offline'}
+                pollStateMap={pollStateMap}
                 onBack={() => setMobileRoomOpen(false)}
                 onSendMessage={handleSendMessage}
                 onSendVoiceNote={handleSendVoiceNote}
                 onSendPing={handleSendPing}
+                onCreatePoll={handleCreatePoll}
                 onOpenVideoRecorder={() => setVideoRecOpen(true)}
-                onStartCall={() => handleStartCall(activeChat.name, activeChat.initials, activeChat.avatarUrl)}
+                onStartCall={() =>
+                  handleStartCall(activeChat.name, activeChat.initials, activeChat.avatarUrl, activeChat.peerUid)
+                }
                 onVotePoll={handleVotePoll}
                 onToast={showToast}
               />
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
                 <BrandMark size={40} />
-                <div className="font-display text-lg font-semibold">Pilih obrolan untuk mulai mengirim pesan</div>
+                <div className="font-display text-lg font-semibold">Selamat datang, {profile.name || 'di LillyChat'}</div>
+                <p className="max-w-[340px] text-[13px]" style={{ color: 'var(--lc-text-secondary)' }}>
+                  Tambahkan teman lewat tab <strong>Kontak</strong> menggunakan <strong>@username</strong> atau bagikan
+                  tautan undangan Anda dari <strong>Profil → Kode QR</strong>.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('contacts')}
+                  className="mt-1 rounded-[12px] px-4 py-2 text-[13px] font-semibold text-white cursor-pointer"
+                  style={{ backgroundColor: 'var(--lc-accent)' }}
+                >
+                  Buka Kontak
+                </button>
               </div>
             )}
           </div>
         )}
       </main>
 
-      {/* Mobile Bottom Navigation (hidden inside active chat room on mobile) */}
       {!mobileRoomOpen && (
         <MobileBottomNav
           activeTab={activeTab}
@@ -652,13 +1115,12 @@ export default function App() {
         />
       )}
 
-      {/* Overlays & Modals */}
       {activeCall && (
         <ActiveCallView
           callerName={activeCall.name}
           callerInitials={activeCall.initials}
           callerAvatar={activeCall.avatarUrl}
-          presence={presenceMap[activeCall.name] ?? 'in_app'}
+          presence={presenceMap[activeCall.peerUid || activeCall.name] ?? 'in_app'}
           profile={profile}
           onEndCall={handleEndCall}
           onToast={showToast}
@@ -681,10 +1143,10 @@ export default function App() {
       {qrOpen && (
         <QrProfileView
           profile={profile}
+          shareUrl={shareUrl}
           onBack={() => setQrOpen(false)}
           onCopyLink={copyProfileLink}
           onShareLink={shareProfileLink}
-          onSimulateInvite={handleSimulateInvite}
         />
       )}
 
@@ -692,18 +1154,44 @@ export default function App() {
         <ProfileEditModal
           profile={profile}
           onClose={() => setProfileEditOpen(false)}
-          onSave={(name, handle) => {
-            setProfile((prev) => ({ ...prev, name, handle, initials: getInitials(name) }));
-            setProfileEditOpen(false);
-            showToast('Profil disimpan');
+          onSave={async (nextName, nextHandle, nextPhone) => {
+            if (!myPublic) return;
+            try {
+              const saved = await updateMyProfile(
+                myPublic.uid,
+                myPublic.handleLower,
+                nextName,
+                nextHandle,
+                nextPhone,
+                profile.email || '',
+                notifOn,
+                myPublic.photoURL
+              );
+              setMyPublic((prev) => (prev ? { ...prev, ...saved } : prev));
+              setProfile((prev) => ({
+                ...prev,
+                name: saved.name,
+                handle: saved.handle,
+                initials: saved.initials,
+                phone: saved.phone,
+              }));
+              setProfileEditOpen(false);
+              showToast('Profil tersimpan ke cloud');
+            } catch (err) {
+              if (err instanceof Error && err.message === 'USERNAME_TAKEN') {
+                showToast('Username sudah dipakai pengguna lain');
+              } else {
+                showToast('Gagal menyimpan profil');
+              }
+            }
           }}
           onUploadAvatar={(url, type) => {
             setProfile((prev) => ({ ...prev, avatarUrl: url, avatarType: type }));
-            showToast('Media profil siap digunakan');
+            showToast('Pratinjau media lokal diterapkan');
           }}
           onClearAvatar={() => {
             setProfile((prev) => ({ ...prev, avatarUrl: null, avatarType: 'none' }));
-            showToast('Media profil dihapus');
+            showToast('Pratinjau media dihapus');
           }}
           onOpenAvatarEditor={() => {
             setProfileEditOpen(false);
@@ -793,9 +1281,9 @@ export default function App() {
             if (fullPreviewMode === 'cover') {
               setFullPreviewMode(null);
               setActiveTab('profile');
-              showToast('Sampul disimpan & aktif di Profil');
+              showToast('Pratinjau sampul disimpan di perangkat');
             } else {
-              handlePublishStoryFromPreview();
+              void handlePublishStoryFromPreview();
             }
           }}
           onToast={showToast}
@@ -855,7 +1343,7 @@ export default function App() {
                 avatarUrl: url ?? prev.avatarUrl,
                 avatarType: url ? type : prev.avatarType,
               }));
-              showToast('Penyesuaian foto profil disimpan');
+              showToast('Penyesuaian pratinjau profil diterapkan');
             } else if (tgt === 'cover') {
               setProfile((prev) => ({
                 ...prev,
@@ -863,7 +1351,7 @@ export default function App() {
                 coverUrl: url ?? prev.coverUrl,
                 coverType: url ? type : prev.coverType,
               }));
-              showToast('Penyesuaian sampul disimpan');
+              showToast('Penyesuaian sampul diterapkan');
             } else {
               setStoryDraftEdit(edit);
               if (url) {
@@ -889,14 +1377,18 @@ export default function App() {
 
       {sosTarget && <SosOverlay targetName={sosTarget} onStop={() => setSosTarget(null)} />}
 
-      {friendRequest && (
+      {activeFriendRequest && (
         <FriendRequestModal
-          request={friendRequest}
-          onDecline={() => {
-            setFriendRequest(null);
-            showToast('Permintaan pertemanan ditolak');
+          request={{
+            id: activeFriendRequest.id,
+            fromUid: activeFriendRequest.fromUid,
+            name: activeFriendRequest.fromName,
+            handle: activeFriendRequest.fromHandle,
+            initials: activeFriendRequest.fromInitials,
+            reason: `${activeFriendRequest.fromHandle} ingin terhubung dengan Anda di LillyChat.`,
           }}
-          onAccept={handleAcceptFriend}
+          onDecline={handleDeclineRequest}
+          onAccept={handleAcceptRequest}
         />
       )}
 

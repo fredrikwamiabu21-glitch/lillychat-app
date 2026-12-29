@@ -2,6 +2,8 @@ import { Camera, Image as ImageIcon, Pencil, Plus } from 'lucide-react';
 import type { LillyStreamState, PresenceState, StorySlide, StoryThread } from '../types/chat';
 
 interface StoriesViewProps {
+  userInitials: string;
+  userAvatarUrl?: string | null;
   myStories: StorySlide[];
   stories: StoryThread[];
   myPresence: PresenceState;
@@ -19,6 +21,8 @@ const PRESENCE_DOT: Record<PresenceState, string> = {
 };
 
 export function StoriesView({
+  userInitials,
+  userAvatarUrl,
   myStories,
   stories,
   myPresence,
@@ -36,7 +40,7 @@ export function StoriesView({
 
   const renderRow = (s: StoryThread) => {
     const last = s.items[s.items.length - 1];
-    const presence = presenceMap[s.name] ?? 'offline';
+    const presence = presenceMap[s.authorUid || s.name] ?? 'offline';
     const ringStyle = s.seen
       ? { background: 'var(--lc-border)' }
       : s.items.length > 1
@@ -134,14 +138,18 @@ export function StoriesView({
             }}
           >
             <div
-              className="flex h-full w-full items-center justify-center rounded-full border-2 font-display text-sm font-semibold"
+              className="flex h-full w-full items-center justify-center overflow-hidden rounded-full border-2 font-display text-sm font-semibold"
               style={{
                 backgroundColor: 'var(--lc-surface-alt)',
                 borderColor: 'var(--lc-bg)',
                 color: 'var(--lc-accent-fg)',
               }}
             >
-              AR
+              {userAvatarUrl ? (
+                <img src={userAvatarUrl} alt="Status saya" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+              ) : (
+                userInitials
+              )}
             </div>
             <span
               className="absolute -right-0.5 -bottom-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 text-xs font-bold text-white"

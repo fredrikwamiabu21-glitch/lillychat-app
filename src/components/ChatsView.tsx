@@ -125,7 +125,10 @@ export function ChatsView({
           filtered.map((chat) => {
             const isSelected = activeChatId === chat.id;
             const lastMsg = chat.messages[chat.messages.length - 1];
-            const presence = presenceMap[chat.name] ?? 'offline';
+            const previewText = lastMsg ? getChatPreview(lastMsg) : chat.lastMessagePreview || 'Belum ada pesan';
+            const presence = chat.isGroup
+              ? 'in_app'
+              : presenceMap[chat.peerUid || chat.name] ?? 'offline';
             return (
               <button
                 key={chat.id}
@@ -158,7 +161,7 @@ export function ChatsView({
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-[13px]" style={{ color: 'var(--lc-text-secondary)' }}>
-                      {getChatPreview(lastMsg)}
+                      {previewText}
                     </span>
                     {chat.unread > 0 && (
                       <span

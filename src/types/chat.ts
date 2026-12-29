@@ -32,12 +32,16 @@ export interface ChatDoc {
 export interface ChatMessage {
   id: string;
   side: 'in' | 'out';
+  senderUid?: string;
   sender?: string;
   senderColor?: 'sage' | 'terra';
   text?: string;
   time: string;
+  createdAtMs?: number;
   doc?: ChatDoc;
   isPoll?: boolean;
+  pollQuestion?: string;
+  pollOptions?: [string, string];
   isPing?: boolean;
   voiceNote?: { id: string; dur: string };
   videoNote?: { id: string; dur: string; url?: string | null };
@@ -47,7 +51,7 @@ export interface ChatThread {
   id: string;
   name: string;
   initials: string;
-  color: 'sage' | 'terra';
+  color: 'sage' | 'terra' | 'slate';
   avatarUrl?: string;
   isGroup: boolean;
   archived: boolean;
@@ -55,15 +59,20 @@ export interface ChatThread {
   pinnedText?: string;
   unread: number;
   time: string;
+  updatedAtMs?: number;
   subtitle: string;
+  lastMessagePreview?: string;
+  memberUids?: string[];
+  peerUid?: string;
   messages: ChatMessage[];
 }
 
 export interface CallLogItem {
   id: string;
+  peerUid?: string;
   name: string;
   initials: string;
-  color: 'sage' | 'terra';
+  color: 'sage' | 'terra' | 'slate';
   avatarUrl?: string;
   type: 'in' | 'out' | 'missed' | 'group';
   missed: boolean;
@@ -72,10 +81,13 @@ export interface CallLogItem {
 
 export interface ContactItem {
   id: string;
+  contactUid?: string;
   group: string;
   name: string;
+  handle?: string;
   initials: string;
   avatarUrl?: string;
+  color?: 'sage' | 'terra' | 'slate';
   chatId: string;
 }
 
@@ -90,7 +102,7 @@ export interface StorySlide {
   music?: string | null;
   musicUrl?: string | null;
   tags?: string[];
-  source?: 'lillystream';
+  source?: 'lillychat' | 'lillystream';
   isLive?: boolean;
   bg?: string;
   edit?: MediaEditState;
@@ -98,9 +110,10 @@ export interface StorySlide {
 
 export interface StoryThread {
   id: string;
+  authorUid?: string;
   name: string;
   initials: string;
-  color: 'sage' | 'terra';
+  color: 'sage' | 'terra' | 'slate';
   avatarUrl?: string;
   seen: boolean;
   items: StorySlide[];
@@ -135,9 +148,11 @@ export interface LillyStreamState {
 }
 
 export interface ProfileData {
+  uid?: string;
   name: string;
   handle: string;
   phone: string;
+  email?: string;
   initials: string;
   coverUrl: string | null;
   coverType: 'none' | 'image' | 'video';
@@ -149,7 +164,38 @@ export interface ProfileData {
 }
 
 export interface PendingFriendRequest {
+  id?: string;
+  fromUid?: string;
   name: string;
+  handle?: string;
   initials: string;
   reason: string;
+}
+
+export interface UserPublicProfile {
+  uid: string;
+  name: string;
+  handle: string;
+  handleLower: string;
+  initials: string;
+  color: 'sage' | 'terra' | 'slate';
+  presence: PresenceState;
+  photoURL?: string;
+  lillyStreamConnected?: boolean;
+  lillyStreamActivity?: '' | 'live' | 'photo' | 'video';
+  lillyStreamText?: string;
+  coverMusicLabel?: string;
+}
+
+export interface FriendRequestDoc {
+  id: string;
+  fromUid: string;
+  fromName: string;
+  fromInitials: string;
+  fromHandle: string;
+  fromPhotoURL?: string;
+  toUid: string;
+  toName: string;
+  status: 'pending' | 'accepted' | 'declined';
+  chatId?: string;
 }

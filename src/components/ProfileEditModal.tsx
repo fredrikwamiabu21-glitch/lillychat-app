@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { ArrowLeft, Video } from 'lucide-react';
-import { buildFilterCss, buildTransformCss, getInitials } from '../utils/chatLogic';
+import { buildFilterCss, buildTransformCss, getInitials, sanitizeHandle } from '../utils/chatLogic';
 import type { ProfileData } from '../types/chat';
 
 interface ProfileEditModalProps {
   profile: ProfileData;
   onClose: () => void;
-  onSave: (name: string, handle: string) => void;
+  onSave: (name: string, handle: string, phone: string) => Promise<void>;
   onUploadAvatar: (url: string, type: 'image' | 'video') => void;
   onClearAvatar: () => void;
   onOpenAvatarEditor: () => void;
@@ -22,16 +22,28 @@ export function ProfileEditModal({
 }: ProfileEditModalProps) {
   const [name, setName] = useState(profile.name);
   const [handle, setHandle] = useState(profile.handle);
+  const [phone, setPhone] = useState(profile.phone);
+  const [saving, setSaving] = useState(false);
 
   const avatarStyle = {
     transform: buildTransformCss(profile.avatarEdit),
     filter: buildFilterCss(profile.avatarEdit),
   };
 
+  const handleSubmit = async () => {
+    setSaving(true);
+    try {
+      const cleanHandle = `@${sanitizeHandle(handle)}`;
+      await onSave(name.trim() || profile.name, cleanHandle, phone.trim());
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#0A0B0A]/80 lg:p-6">
       <div
-        className="flex h-full w-full lg:h-[min(700px,90vh)] lg:max-w-[420px] lg:rounded-[28px] lg:border flex-col overflow-hidden"
+        className="flex h-full w-full lg:h-[min(720px,90vh)] lg:max-w-[420px] lg:rounded-[28px] lg:border flex-col overflow-hidden"
         style={{ backgroundColor: 'var(--lc-bg)', borderColor: 'var(--lc-border)' }}
       >
         <header
@@ -54,11 +66,12 @@ export function ProfileEditModal({
           </div>
           <button
             type="button"
-            onClick={() => onSave(name.trim() || 'Ardi Rahman', handle.trim() || '@ardi.studio')}
-            className="rounded-full px-3.5 py-1.5 text-[12.5px] font-semibold text-white cursor-pointer"
+            disabled={saving}
+            onClick={handleSubmit}
+            className="rounded-full px-3.5 py-1.5 text-[12.5px] font-semibold text-white disabled:opacity-60 cursor-pointer"
             style={{ backgroundColor: 'var(--lc-accent)' }}
           >
-            Simpan
+            {saving ? 'Menyimpan...' : 'Simpan'}
           </button>
         </header>
 
@@ -73,7 +86,7 @@ export function ProfileEditModal({
               }}
             >
               {profile.avatarUrl && profile.avatarType === 'image' ? (
-                <img src={profile.avatarUrl} alt={name} style={avatarStyle} className="h-full w-full object-cover" />
+                <img src={profile.avatarUrl} alt={name} style={avatarStyle} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
               ) : profile.avatarUrl && profile.avatarType === 'video' ? (
                 <video src={profile.avatarUrl} loop muted playsInline autoPlay style={avatarStyle} className="h-full w-full object-cover" />
               ) : (
@@ -81,7 +94,7 @@ export function ProfileEditModal({
               )}
             </div>
             <p className="mt-2.5 text-center text-[12px]" style={{ color: 'var(--lc-text-secondary)' }}>
-              Unggah foto atau video untuk profil Anda.
+              Nama &amp; username tersimpan langsung di database LillyChat.
             </p>
           </div>
 
@@ -91,10 +104,10 @@ export function ProfileEditModal({
           >
             <Video className="h-5 w-5" style={{ color: 'var(--lc-accent-fg)' }} />
             <span className="text-[13px] font-semibold" style={{ color: 'var(--lc-text)' }}>
-              Unggah Video atau Foto Profil
+              Pratinjau Foto atau Video Profil Lokal
             </span>
             <span className="text-[11.5px]" style={{ color: 'var(--lc-text-secondary)' }}>
-              Diputar otomatis tanpa suara di Profil
+              Foto akun Google otomatis tersinkron ke teman
             </span>
             <input
               type="file"
@@ -118,7 +131,7 @@ export function ProfileEditModal({
               color: 'var(--lc-text)',
             }}
           >
-            Sesuaikan &amp; Edit Profil
+            Sesuaikan &amp; Edit Media
           </button>
 
           {profile.avatarUrl && (
@@ -132,7 +145,7 @@ export function ProfileEditModal({
                 color: 'var(--lc-terracotta)',
               }}
             >
-              Hapus Media Profil
+              Hapus Pratinjau Media
             </button>
           )}
 
@@ -144,6 +157,7 @@ export function ProfileEditModal({
               <input
                 id="editName"
                 type="text"
+                maxLength={60}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="w-full rounded-[14px] border px-3.5 py-2.5 text-[14px] outline-none"
@@ -156,13 +170,36 @@ export function ProfileEditModal({
             </div>
             <div>
               <label htmlFor="editHandle" className="mb-1.5 block text-[12px] font-medium" style={{ color: 'var(--lc-text-secondary)' }}>
-                Username
+                Username unik (dipakai teman untuk mencari Anda)
               </label>
               <input
                 id="editHandle"
                 type="text"
+                maxLength={30}
                 value={handle}
                 onChange={(e) => setHandle(e.target.value)}
+                className="w-full rounded-[14px] border px-3.5 py-2.5 text-[14px] outline-none"
+                style={{
+                  backgroundColor: 'var(--lc-surface)',
+                  borderColor: 'var(--lc-border)',
+                  color: 'var(--lc-text)',
+                }}
+              />
+              <span className="mt-1 block text-[11px]" style={{ color: 'var(--lc-text-muted)' }}>
+                Disimpan sebagai: @{sanitizeHandle(handle)}
+              </span>
+            </div>
+            <div>
+              <label htmlFor="editPhone" className="mb-1.5 block text-[12px] font-medium" style={{ color: 'var(--lc-text-secondary)' }}>
+                Nomor telepon (opsional &amp; privat)
+              </label>
+              <input
+                id="editPhone"
+                type="tel"
+                maxLength={32}
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+62 8xx-xxxx-xxxx"
                 className="w-full rounded-[14px] border px-3.5 py-2.5 text-[14px] outline-none"
                 style={{
                   backgroundColor: 'var(--lc-surface)',

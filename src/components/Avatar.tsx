@@ -6,7 +6,7 @@ interface AvatarProps {
   initials: string;
   name: string;
   avatarUrl?: string | null;
-  color?: 'sage' | 'terra';
+  color?: 'sage' | 'terra' | 'slate';
   size?: 'sm' | 'md' | 'lg' | 'xl';
   presence?: PresenceState;
   ringBorderColor?: string;
@@ -48,6 +48,11 @@ export function Avatar({
       ? {
           backgroundColor: 'var(--lc-terracotta-soft)',
           color: 'var(--lc-terracotta)',
+        }
+      : color === 'slate'
+      ? {
+          backgroundColor: 'var(--lc-surface-alt)',
+          color: 'var(--lc-text-secondary)',
         }
       : {
           backgroundColor: 'var(--lc-accent-soft)',

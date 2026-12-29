@@ -1,0 +1,399 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserPublic(data) {
+      return data.keys().hasAll(['uid', 'name', 'handle', 'handleLower', 'initials', 'color', 'presence', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'name', 'handle', 'handleLower', 'initials', 'color', 'presence',
+          'photoURL', 'lillyStreamConnected', 'lillyStreamActivity', 'lillyStreamText',
+          'coverMusicLabel', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.handle is string && data.handle.size() >= 4 && data.handle.size() <= 30 && data.handle.matches('^@[a-z0-9_\\-]+$')
+        && data.handleLower is string && data.handleLower.size() >= 3 && data.handleLower.size() <= 29 && data.handleLower.matches('^[a-z0-9_\\-]+$')
+        && data.initials is string && data.initials.size() >= 1 && data.initials.size() <= 3
+        && data.color in ['sage', 'terra', 'slate']
+        && data.presence in ['in_app', 'away', 'offline']
+        && isValidOptString(data, 'photoURL', 500)
+        && isValidOptBool(data, 'lillyStreamConnected')
+        && (!( 'lillyStreamActivity' in data) || data.lillyStreamActivity in ['', 'live', 'photo', 'video'])
+        && isValidOptString(data, 'lillyStreamText', 120)
+        && isValidOptString(data, 'coverMusicLabel', 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['ownerUid', 'email', 'phone', 'notifOn', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'email', 'phone', 'notifOn', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.email is string && data.email.size() <= 120
+        && data.phone is string && data.phone.size() <= 32
+        && data.notifOn is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHandleLookup(data) {
+      return data.keys().hasAll(['uid', 'handle', 'name', 'initials', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'handle', 'name', 'initials', 'photoURL', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.handle is string && data.handle.size() >= 4 && data.handle.size() <= 30 && data.handle.matches('^@[a-z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.initials is string && data.initials.size() >= 1 && data.initials.size() <= 3
+        && isValidOptString(data, 'photoURL', 500)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContact(data, userId, contactUid) {
+      return data.keys().hasAll(['ownerUid', 'contactUid', 'name', 'handle', 'initials', 'chatId', 'color', 'createdAt'])
+        && data.keys().hasOnly(['ownerUid', 'contactUid', 'name', 'handle', 'initials', 'chatId', 'color', 'photoURL', 'createdAt'])
+        && isValidId(data.ownerUid) && data.ownerUid == userId
+        && isValidId(data.contactUid) && data.contactUid == contactUid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.handle is string && data.handle.size() >= 4 && data.handle.size() <= 30
+        && data.initials is string && data.initials.size() >= 1 && data.initials.size() <= 3
+        && isValidId(data.chatId)
+        && data.color in ['sage', 'terra', 'slate']
+        && isValidOptString(data, 'photoURL', 500)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCallLog(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'peerName', 'peerInitials', 'color', 'type', 'missed', 'durationSec', 'meta', 'createdAt'])
+        && data.keys().hasOnly(['ownerUid', 'peerUid', 'peerName', 'peerInitials', 'peerAvatarUrl', 'color', 'type', 'missed', 'durationSec', 'meta', 'createdAt'])
+        && isValidId(data.ownerUid) && data.ownerUid == userId
+        && isValidOptString(data, 'peerUid', 128)
+        && data.peerName is string && data.peerName.size() >= 1 && data.peerName.size() <= 60
+        && data.peerInitials is string && data.peerInitials.size() >= 1 && data.peerInitials.size() <= 3
+        && isValidOptString(data, 'peerAvatarUrl', 500)
+        && data.color in ['sage', 'terra', 'slate']
+        && data.type in ['in', 'out']
+        && data.missed is bool
+        && data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 86400
+        && data.meta is string && data.meta.size() >= 1 && data.meta.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFriendRequest(data) {
+      return data.keys().hasAll(['fromUid', 'fromName', 'fromInitials', 'fromHandle', 'toUid', 'toName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['fromUid', 'fromName', 'fromInitials', 'fromHandle', 'fromPhotoURL', 'toUid', 'toName', 'status', 'chatId', 'createdAt', 'updatedAt'])
+        && isValidId(data.fromUid)
+        && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 60
+        && data.fromInitials is string && data.fromInitials.size() >= 1 && data.fromInitials.size() <= 3
+        && data.fromHandle is string && data.fromHandle.size() >= 4 && data.fromHandle.size() <= 30
+        && isValidOptString(data, 'fromPhotoURL', 500)
+        && data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 60
+        && data.status in ['pending', 'accepted', 'declined']
+        && isValidOptString(data, 'chatId', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChat(data) {
+      return data.keys().hasAll(['id', 'isGroup', 'name', 'initials', 'color', 'pinned', 'memberUids', 'createdBy', 'lastMessage', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'isGroup', 'name', 'initials', 'color', 'pinned', 'pinnedText', 'subtitle', 'avatarUrl', 'memberUids', 'createdBy', 'lastMessage', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.isGroup is bool
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.initials is string && data.initials.size() >= 1 && data.initials.size() <= 3
+        && data.color in ['sage', 'terra', 'slate']
+        && data.pinned is bool
+        && isValidOptString(data, 'pinnedText', 200)
+        && isValidOptString(data, 'subtitle', 80)
+        && isValidOptString(data, 'avatarUrl', 500)
+        && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 25 && data.memberUids[0] is string
+        && isValidId(data.createdBy)
+        && data.lastMessage is string && data.lastMessage.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['id', 'chatId', 'senderUid', 'senderName', 'senderInitials', 'kind', 'text', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'chatId', 'senderUid', 'senderName', 'senderInitials', 'senderColor',
+          'kind', 'text', 'pollQuestion', 'pollOption0', 'pollOption1',
+          'attachmentName', 'attachmentMeta', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.chatId)
+        && isValidId(data.senderUid)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
+        && data.senderInitials is string && data.senderInitials.size() >= 1 && data.senderInitials.size() <= 3
+        && (!('senderColor' in data) || data.senderColor in ['sage', 'terra'])
+        && data.kind in ['text', 'ping', 'poll', 'voice', 'video', 'doc']
+        && data.text is string && data.text.size() <= 2000
+        && isValidOptString(data, 'pollQuestion', 160)
+        && isValidOptString(data, 'pollOption0', 80)
+        && isValidOptString(data, 'pollOption1', 80)
+        && isValidOptString(data, 'attachmentName', 120)
+        && isValidOptString(data, 'attachmentMeta', 80)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPollVote(data, voterUid) {
+      return data.keys().hasAll(['voterUid', 'choice', 'updatedAt'])
+        && data.keys().hasOnly(['voterUid', 'choice', 'updatedAt'])
+        && isValidId(data.voterUid) && data.voterUid == voterUid && data.voterUid == request.auth.uid
+        && data.choice is int && data.choice in [0, 1]
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStory(data) {
+      return data.keys().hasAll([
+          'id', 'authorUid', 'authorName', 'authorInitials', 'authorHandle',
+          'visibleTo', 'text', 'badge', 'mediaType', 'bg', 'source', 'isLive', 'durationSec', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'authorUid', 'authorName', 'authorInitials', 'authorHandle', 'authorPhotoURL',
+          'visibleTo', 'text', 'badge', 'mediaType', 'music', 'tags', 'bg', 'source', 'isLive', 'durationSec', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.authorInitials is string && data.authorInitials.size() >= 1 && data.authorInitials.size() <= 3
+        && data.authorHandle is string && data.authorHandle.size() >= 4 && data.authorHandle.size() <= 30
+        && isValidOptString(data, 'authorPhotoURL', 500)
+        && data.visibleTo is list && data.visibleTo.size() >= 1 && data.visibleTo.size() <= 50 && data.visibleTo[0] is string
+        && data.text is string && data.text.size() <= 300
+        && data.badge is string && data.badge.size() <= 40
+        && data.mediaType in ['photo', 'video']
+        && isValidOptString(data, 'music', 120)
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 10 && (data.tags.size() == 0 || data.tags[0] is string)))
+        && data.bg is string && data.bg.size() <= 180
+        && data.source in ['lillychat', 'lillystream']
+        && data.isLive is bool
+        && data.durationSec is int && data.durationSec >= 5 && data.durationSec <= 105
+        && data.createdAt is timestamp;
+    }
+
+    function isChatMember(chatId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/chats/$(chatId))
+        && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberUids;
+    }
+
+    // --- Collection Rules ---
+
+    // Connection probe document (read-only)
+    match /test/{docId} {
+      allow get: if isSignedIn() && isValidId(docId);
+      allow list, write: if false;
+    }
+
+    // Public User Profiles (NO PII; exact get only, list disabled)
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUserPublic(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) && isValidId(userId) && isValidUserPublic(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['presence', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'handle', 'handleLower', 'initials', 'photoURL', 'coverMusicLabel', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['lillyStreamConnected', 'lillyStreamActivity', 'lillyStreamText', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      // Private PII subcollection (owner only)
+      match /private/{docId} {
+        allow get: if isOwner(userId) && docId == 'info';
+        allow list: if false;
+        allow create: if isOwner(userId) && docId == 'info' && isValidUserPrivate(incoming())
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) && docId == 'info' && isValidUserPrivate(incoming())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'notifOn', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Owner-scoped contacts
+      match /contacts/{contactUid} {
+        allow get: if isOwner(userId) && isValidId(contactUid);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(contactUid) && isValidContact(incoming(), userId, contactUid)
+          && incoming().createdAt == request.time;
+        allow update: if isOwner(userId) && isValidId(contactUid) && isValidContact(incoming(), userId, contactUid)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().contactUid == existing().contactUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'handle', 'initials', 'photoURL', 'chatId']);
+        allow delete: if isOwner(userId) && isValidId(contactUid);
+      }
+
+      // Owner-scoped call history
+      match /calls/{callId} {
+        allow get: if isOwner(userId) && isValidId(callId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(callId) && isValidCallLog(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(callId);
+      }
+    }
+
+    // Exact-match handle lookup (prevents directory scraping)
+    match /handles/{handleId} {
+      allow get: if isVerifiedUser() && isValidId(handleId);
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidId(handleId) && isValidHandleLookup(incoming())
+        && incoming().updatedAt == request.time
+        && !exists(/databases/$(database)/documents/handles/$(handleId));
+      allow update: if isVerifiedUser() && isValidId(handleId) && isValidHandleLookup(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['handle', 'name', 'initials', 'photoURL', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(handleId) && existing().uid == request.auth.uid;
+    }
+
+    // Friend Requests (strictly sender & recipient; terminal state locking)
+    match /friendRequests/{requestId} {
+      allow get: if isVerifiedUser() && isValidId(requestId)
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isVerifiedUser()
+        && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(requestId) && isValidFriendRequest(incoming())
+        && incoming().fromUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().toUid));
+      allow update: if isVerifiedUser() && isValidId(requestId) && isValidFriendRequest(incoming())
+        && existing().status == 'pending'
+        && existing().toUid == request.auth.uid
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().status in ['accepted', 'declined']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'chatId', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(requestId)
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    // Chats (bounded memberUids; strictly member-scoped)
+    match /chats/{chatId} {
+      allow get: if isVerifiedUser() && isValidId(chatId)
+        && request.auth.uid in existing().memberUids;
+      allow list: if isVerifiedUser()
+        && request.auth.uid in resource.data.memberUids;
+      allow create: if isVerifiedUser() && isValidId(chatId) && isValidChat(incoming())
+        && incoming().id == chatId
+        && incoming().createdBy == request.auth.uid
+        && request.auth.uid in incoming().memberUids
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(chatId) && isValidChat(incoming())
+        && request.auth.uid in existing().memberUids
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'pinnedText', 'updatedAt'])
+          || (existing().isGroup == true && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'subtitle', 'updatedAt']))
+        );
+      allow delete: if false;
+
+      // Master Gate on Messages subcollection
+      match /messages/{messageId} {
+        allow get: if isValidId(chatId) && isValidId(messageId) && isChatMember(chatId);
+        allow list: if isValidId(chatId) && isChatMember(chatId);
+        allow create: if isValidId(chatId) && isValidId(messageId) && isValidMessage(incoming())
+          && isChatMember(chatId)
+          && incoming().id == messageId
+          && incoming().chatId == chatId
+          && incoming().senderUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(chatId) && isValidId(messageId) && isChatMember(chatId)
+          && existing().senderUid == request.auth.uid;
+
+        // Per-user poll votes protected by Master Gate
+        match /votes/{voterUid} {
+          allow get: if isValidId(chatId) && isValidId(messageId) && isValidId(voterUid) && isChatMember(chatId);
+          allow list: if isValidId(chatId) && isValidId(messageId) && isChatMember(chatId);
+          allow create: if isValidId(chatId) && isValidId(messageId) && isValidId(voterUid)
+            && isValidPollVote(incoming(), voterUid)
+            && isChatMember(chatId)
+            && incoming().updatedAt == request.time;
+          allow update: if isValidId(chatId) && isValidId(messageId) && isValidId(voterUid)
+            && isValidPollVote(incoming(), voterUid)
+            && isChatMember(chatId)
+            && incoming().voterUid == existing().voterUid
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['choice', 'updatedAt']);
+          allow delete: if false;
+        }
+      }
+    }
+
+    // Stories & LillyStream Live Status
+    match /stories/{storyId} {
+      allow get: if isVerifiedUser() && isValidId(storyId)
+        && request.auth.uid in existing().visibleTo;
+      allow list: if isVerifiedUser()
+        && request.auth.uid in resource.data.visibleTo;
+      allow create: if isVerifiedUser() && isValidId(storyId) && isValidStory(incoming())
+        && incoming().id == storyId
+        && incoming().authorUid == request.auth.uid
+        && request.auth.uid in incoming().visibleTo
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(storyId)
+        && existing().authorUid == request.auth.uid;
+    }
+  }
+}

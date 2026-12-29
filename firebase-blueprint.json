@@ -1,0 +1,230 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public non-PII profile and live presence state for a LillyChat user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "handle": { "type": "string", "minLength": 4, "maxLength": 30, "pattern": "^@[a-z0-9_\\-]+$" },
+        "handleLower": { "type": "string", "minLength": 3, "maxLength": 29, "pattern": "^[a-z0-9_\\-]+$" },
+        "initials": { "type": "string", "minLength": 1, "maxLength": 3 },
+        "color": { "type": "string", "enum": ["sage", "terra", "slate"] },
+        "presence": { "type": "string", "enum": ["in_app", "away", "offline"] },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "lillyStreamConnected": { "type": "boolean" },
+        "lillyStreamActivity": { "type": "string", "enum": ["", "live", "photo", "video"] },
+        "lillyStreamText": { "type": "string", "maxLength": 120 },
+        "coverMusicLabel": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "handle", "handleLower", "initials", "color", "presence", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated PII and notification preferences readable only by the account owner.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "notifOn": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "email", "phone", "notifOn", "updatedAt"]
+    },
+    "HandleLookup": {
+      "title": "HandleLookup",
+      "description": "Exact-match handle directory entry mapping a lowercase handle to a public UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "handle": { "type": "string", "minLength": 4, "maxLength": 30, "pattern": "^@[a-z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "initials": { "type": "string", "minLength": 1, "maxLength": 3 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "handle", "name", "initials", "updatedAt"]
+    },
+    "Contact": {
+      "title": "Contact",
+      "description": "Owner-scoped accepted friend contact pointing to a direct chat thread.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contactUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "handle": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "initials": { "type": "string", "minLength": 1, "maxLength": 3 },
+        "chatId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "color": { "type": "string", "enum": ["sage", "terra", "slate"] },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "contactUid", "name", "handle", "initials", "chatId", "color", "createdAt"]
+    },
+    "CallLog": {
+      "title": "CallLog",
+      "description": "Owner-scoped voice call log entry.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "peerUid": { "type": "string", "maxLength": 128 },
+        "peerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "peerInitials": { "type": "string", "minLength": 1, "maxLength": 3 },
+        "peerAvatarUrl": { "type": "string", "maxLength": 500 },
+        "color": { "type": "string", "enum": ["sage", "terra", "slate"] },
+        "type": { "type": "string", "enum": ["in", "out"] },
+        "missed": { "type": "boolean" },
+        "durationSec": { "type": "integer" },
+        "meta": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "peerName", "peerInitials", "color", "type", "missed", "durationSec", "meta", "createdAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Real-time friend invitation between two verified users.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "fromInitials": { "type": "string", "minLength": 1, "maxLength": 3 },
+        "fromHandle": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "fromPhotoURL": { "type": "string", "maxLength": 500 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "chatId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "fromName", "fromInitials", "fromHandle", "toUid", "toName", "status", "createdAt", "updatedAt"]
+    },
+    "Chat": {
+      "title": "Chat",
+      "description": "Direct or group conversation room scoped to bounded memberUids.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isGroup": { "type": "boolean" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "initials": { "type": "string", "minLength": 1, "maxLength": 3 },
+        "color": { "type": "string", "enum": ["sage", "terra", "slate"] },
+        "pinned": { "type": "boolean" },
+        "pinnedText": { "type": "string", "maxLength": 200 },
+        "subtitle": { "type": "string", "maxLength": 80 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "memberUids": { "type": "array" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastMessage": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "isGroup", "name", "initials", "color", "pinned", "memberUids", "createdBy", "lastMessage", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Real-time chat message inside a conversation thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "senderInitials": { "type": "string", "minLength": 1, "maxLength": 3 },
+        "senderColor": { "type": "string", "enum": ["sage", "terra"] },
+        "kind": { "type": "string", "enum": ["text", "ping", "poll", "voice", "video", "doc"] },
+        "text": { "type": "string", "maxLength": 2000 },
+        "pollQuestion": { "type": "string", "maxLength": 160 },
+        "pollOption0": { "type": "string", "maxLength": 80 },
+        "pollOption1": { "type": "string", "maxLength": 80 },
+        "attachmentName": { "type": "string", "maxLength": 120 },
+        "attachmentMeta": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chatId", "senderUid", "senderName", "senderInitials", "kind", "text", "createdAt"]
+    },
+    "PollVote": {
+      "title": "PollVote",
+      "description": "Per-user vote inside a poll message.",
+      "type": "object",
+      "properties": {
+        "voterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "choice": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["voterUid", "choice", "updatedAt"]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "Status story or LillyStream live update visible only to author and listed contacts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorInitials": { "type": "string", "minLength": 1, "maxLength": 3 },
+        "authorHandle": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "authorPhotoURL": { "type": "string", "maxLength": 500 },
+        "visibleTo": { "type": "array" },
+        "text": { "type": "string", "maxLength": 300 },
+        "badge": { "type": "string", "maxLength": 40 },
+        "mediaType": { "type": "string", "enum": ["photo", "video"] },
+        "music": { "type": "string", "maxLength": 120 },
+        "tags": { "type": "array" },
+        "bg": { "type": "string", "maxLength": 180 },
+        "source": { "type": "string", "enum": ["lillychat", "lillystream"] },
+        "isLive": { "type": "boolean" },
+        "durationSec": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorUid", "authorName", "authorInitials", "authorHandle", "visibleTo", "text", "badge", "mediaType", "bg", "source", "isLive", "durationSec", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Public profile and presence indicator without email or phone PII."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-only PII document (docId: info) containing email, phone, and notification preferences."
+    },
+    "/users/{userId}/contacts/{contactUid}": {
+      "schema": { "$ref": "#/entities/Contact" },
+      "description": "Owner-only list of accepted contacts linked to chat threads."
+    },
+    "/users/{userId}/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallLog" },
+      "description": "Owner-only call history entries."
+    },
+    "/handles/{handleId}": {
+      "schema": { "$ref": "#/entities/HandleLookup" },
+      "description": "Exact-match handle directory preventing collection scraping."
+    },
+    "/friendRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Friend requests visible only to sender and recipient."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/Chat" },
+      "description": "Direct and group chat rooms accessible only to memberUids."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Messages protected by parent chat Master Gate membership check."
+    },
+    "/chats/{chatId}/messages/{messageId}/votes/{voterUid}": {
+      "schema": { "$ref": "#/entities/PollVote" },
+      "description": "Per-user votes on poll messages protected by parent chat membership."
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/Story" },
+      "description": "Stories and LillyStream live sync visible only to users in visibleTo."
+    }
+  }
+}
