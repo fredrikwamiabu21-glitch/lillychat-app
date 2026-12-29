@@ -1,0 +1,6 @@
+{
+  "name": "LillyChat",
+  "description": "Prototipe aplikasi pesan instan mobile LillyChat yang responsif dan siap dikemas ke Android APK dengan Capacitor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

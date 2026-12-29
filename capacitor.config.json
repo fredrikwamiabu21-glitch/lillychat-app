@@ -1,0 +1,11 @@
+{
+  "appId": "com.lillychat.app",
+  "appName": "LillyChat",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#111312"
+  }
+}
